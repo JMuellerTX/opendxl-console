@@ -346,6 +346,8 @@ class _BaseCertHandler(BaseRequestHandler):
 
         # Host and IP address from incoming request
         server_host = tornado.httputil.split_host_and_port(self.request.host)[0]
+        if re.search(r'[;\r\n\x00\[\]\s]', server_host):
+            raise Exception("Invalid Host header")
         try:
             server_addr = socket.gethostbyname(server_host)
         except socket.gaierror:
@@ -360,8 +362,9 @@ class _BaseCertHandler(BaseRequestHandler):
             docker_ip = subprocess.check_output(
                 "ip route | sed -n 's/.*default via \\([^ ]*\\).*/\\1/p'",
                 shell=True).strip()
-        content = content.replace("@DOCKER_BROKER_IP@",
-                                  docker_ip.decode("utf8"))
+        docker_ip_lines = docker_ip.decode("utf8").splitlines()
+        docker_ip_str = docker_ip_lines[0].strip() if docker_ip_lines else ""
+        content = content.replace("@DOCKER_BROKER_IP@", docker_ip_str)
 
         buf = StringIO(content)
         config_parser = ConfigParser()
@@ -373,8 +376,8 @@ class _BaseCertHandler(BaseRequestHandler):
             config_parser.set("BrokersWebSockets", "external",
                               "external;443;{};{}".format(server_host, server_addr))
             config_parser.set("BrokersWebSockets", "docker",
-                              "docker;443;{};{}".format(docker_ip.decode("utf8"),
-                                                        docker_ip.decode("utf8")))
+                              "docker;443;{};{}".format(docker_ip_str,
+                                                        docker_ip_str))
 
         # Add other brokers from broker state file
         state_policy_file = self._module.broker_state_policy_file
@@ -439,7 +442,8 @@ class _BaseCertHandler(BaseRequestHandler):
         :param config_type: Type of certificate ("client" or "broker")
         :raise Exception: Error running the openssl command to create the certificate
         """
-        password = 'pass:' + ca_password
+        env = os.environ.copy()
+        env['DXL_CA_PASS'] = ca_password
         ext_key_usage = "serverAuth,clientAuth" \
             if config_type == "broker" else "clientAuth"
 
@@ -460,16 +464,18 @@ class _BaseCertHandler(BaseRequestHandler):
                 "authorityKeyIdentifier=keyid,issuer\n")
 
         try:
-            # Sign the CSR with the client cert file
+            # Sign the CSR with the CA cert/key, passing the passphrase via
+            # environment so it is not visible in process arguments.
             return_code = subprocess.call(
-                ['openssl', 'x509', '-req', '-passin', password,
+                ['openssl', 'x509', '-req', '-passin', 'env:DXL_CA_PASS',
                  '-CAcreateserial', '-days', '3650',
                  '-CA', ca_cert_file, '-CAkey', ca_key_file,
                  '-extfile', ext_file.name,
                  '-outform', 'PEM',
                  '-out', temp_cert_file.name, '-in',
                  temp_csr_file.name],
-                stderr=subprocess.DEVNULL)
+                stderr=subprocess.DEVNULL,
+                env=env)
         finally:
             os.remove(ext_file.name)
 
@@ -834,16 +840,16 @@ class ProvisionManagementServiceHandler(_BaseCertHandler):
         temp_csr_file = None
 
         try:
-            csr_string = self.get_argument('csrString', True)
+            csr_string = self.get_argument('csrString', None)
 
-            if csr_string is None:
+            if not csr_string:
                 raise Exception("No CSR string passed")
 
             temp_csr_file = NamedTemporaryFile('wb', delete=False)
             temp_cert_file = NamedTemporaryFile('wb', delete=False)
 
-            with open(temp_csr_file.name, 'w') as csr_file:
-                csr_file.write(csr_string)
+            temp_csr_file.write(csr_string.encode("utf-8"))
+            temp_csr_file.close()
             #
             # generate the cert with the subject string using the temp files above
             self._create_cert(temp_csr_file, temp_cert_file,

@@ -174,6 +174,8 @@ class LoginHandler(RequestHandler):
             authenticated = False
             username = ""
             try:
+                if not auth_header[:6].lower() == 'basic ':
+                    raise ValueError("Unsupported Authorization scheme")
                 auth_decoded = base64.b64decode(auth_header[6:]).decode('utf8')
                 username, password = auth_decoded.split(':', 1)
                 authenticated = (
@@ -263,11 +265,15 @@ class ConsoleWebSocketHandler(WebSocketHandler):
     def data_received(self, chunk):
         pass
 
-    @tornado.web.authenticated
+    def prepare(self):
+        if not self.current_user:
+            raise HTTPError(403)
+
     def open(self, *args, **kwargs):
         client_id = self.get_query_argument("id", "null")
         if client_id == "null":
             logger.error("No client ID sent with web socket connection.")
+            self.close(code=1008, reason="Missing client ID")
             return
 
         logger.debug("Creating web socket for client: %s", client_id)
@@ -280,7 +286,8 @@ class ConsoleWebSocketHandler(WebSocketHandler):
     def on_close(self):
         logger.debug("Web socket closed for client: %s", self._client_id)
 
-        self._module.remove_web_socket(self._client_id, self)
+        if self._client_id is not None:
+            self._module.remove_web_socket(self._client_id, self)
 
 
 class WebConsole(Application):

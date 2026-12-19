@@ -121,9 +121,10 @@ class TopologyModule(Module):
             with self.app.dxl_service_client._connected_lock:
                 self.app.dxl_service_client._connected_wait_condition.wait(
                     self.BROKER_UPDATE_INTERVAL)
-                if self.app.dxl_service_client.connected:
-                    logger.info("Refreshing broker registry...")
-                    self.update_broker_registry()
+                connected = self.app.dxl_service_client.connected
+            if connected:
+                logger.info("Refreshing broker registry...")
+                self.update_broker_registry()
 
     def update_broker_registry(self):
         """
@@ -198,7 +199,7 @@ class BrokerRegistryQueryHandler(BaseRequestHandler):
 
         connected_broker_list.append(entry)
 
-        for connected_broker_guid in broker.get("bridges"):
+        for connected_broker_guid in broker.get("bridges") or []:
             if connected_broker_guid not in brokers:
                 continue
             self._build_connected_broker_list(connected_broker_guid, brokers, connected_broker_list)

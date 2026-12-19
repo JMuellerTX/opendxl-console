@@ -77,7 +77,7 @@ class MonitorWebSocketEventHandler(WebSocketEventHandler):
 
     def on_web_socket_closed(self, client_id, web_socket):
         logger.debug("Web socket closed for client: %s", client_id)
-        if web_socket.client:
+        if getattr(web_socket, "client", None):
             web_socket.client.remove_event_callback(None, web_socket.event_callback)
             web_socket.client.remove_response_callback(None, web_socket.response_callback)
 

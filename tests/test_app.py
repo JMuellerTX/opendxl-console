@@ -23,8 +23,12 @@ def test_create_cert_sets_broker_and_client_extended_key_usage(monkeypatch):
 
     captured_exts = []
 
-    def fake_call(cmd, stderr=None):
+    def fake_call(cmd, stderr=None, env=None):
         assert stderr == subprocess.DEVNULL
+        assert "pw" not in cmd
+        assert env is not None and env.get("DXL_CA_PASS") == "pw"
+        passin_idx = cmd.index("-passin") + 1
+        assert cmd[passin_idx] == "env:DXL_CA_PASS"
         ext_idx = cmd.index("-extfile") + 1
         with open(cmd[ext_idx], "r") as f:
             captured_exts.append(f.read())
@@ -187,4 +191,99 @@ def test_topology_broker_registry_escapes_client_id():
     inj = '"} , "injected": "1'
     topo.get_broker_registry(inj)
     assert json.loads(captured[0]) == {"brokerGuid": inj}
+
+
+def test_websocket_prepare_rejects_unauthenticated():
+    import pytest
+    from tornado.web import HTTPError
+    from dxlconsole.console import ConsoleWebSocketHandler
+
+    handler = ConsoleWebSocketHandler.__new__(ConsoleWebSocketHandler)
+    handler._current_user = None
+    with pytest.raises(HTTPError) as exc_info:
+        handler.prepare()
+    assert exc_info.value.status_code == 403
+
+    handler._current_user = b"admin"
+    handler.prepare()
+
+
+def test_updateconfig_file_rejects_ini_injection_in_host(tmp_path):
+    import pytest
+    from dxlconsole.modules.certificates.module import _BaseCertHandler
+
+    template = tmp_path / "dxlclient.config"
+    template.write_text("[Brokers]\n[General]\n", encoding="utf-8")
+
+    class FakeModule(object):
+        client_config_template_file = str(template)
+        broker_state_policy_file = ""
+
+    class FakeRequest(object):
+        host = "broker.local\n[General]\nEvil=1"
+
+    handler = _BaseCertHandler.__new__(_BaseCertHandler)
+    handler._module = FakeModule()
+    handler.request = FakeRequest()
+
+    with pytest.raises(Exception):
+        handler._updateconfig_file()
+
+
+def test_monitor_refresh_all_services_handles_error_response():
+    from dxlclient.message import ErrorResponse, Request
+    from dxlconsole.modules.monitor.module import MonitorModule
+
+    class FakeClient(object):
+        def sync_request(self, req, timeout):
+            return ErrorResponse(Request("/test"), error_code=1, error_message="boom")
+
+    class FakeApp(object):
+        dxl_service_client = FakeClient()
+
+    monitor = MonitorModule.__new__(MonitorModule)
+    monitor._app = FakeApp()
+    monitor._services = {"existing": {"serviceGuid": "existing"}}
+    monitor._refresh_all_services()
+    assert "existing" in monitor._services
+
+
+def test_subscriptions_handler_counts_filtered_rows():
+    from dxlconsole.modules.monitor.subscriptions_handler import SubscriptionsHandler
+
+    class FakeClient(object):
+        subscriptions = ["/mcafee/client/abc"]
+
+    class FakeModule(object):
+        def get_dxl_client(self, cid):
+            return FakeClient()
+
+    written = []
+    handler = SubscriptionsHandler.__new__(SubscriptionsHandler)
+    handler._module = FakeModule()
+    handler._current_user = b"admin"
+    handler.get_query_argument = lambda name: (
+        "c1" if name == "clientId" else "fetch"
+    )
+    handler.write = written.append
+    handler.get()
+    assert written[0]["response"]["totalRows"] == 0
+    assert written[0]["response"]["endRow"] == 0
+
+
+def test_messages_handler_escape_has_no_leading_space():
+    from dxlconsole.modules.monitor.messages_handler import MessagesHandler
+
+    assert MessagesHandler.escape("a'b<c>") == "a&#39;b&lt;c&gt;"
+
+
+def test_topology_build_connected_broker_list_handles_none_bridges():
+    from dxlconsole.modules.topology.module import BrokerRegistryQueryHandler
+
+    handler = BrokerRegistryQueryHandler.__new__(BrokerRegistryQueryHandler)
+    brokers = {"b1": {"guid": "b1", "bridges": None}}
+    out = []
+    handler._build_connected_broker_list("b1", brokers, out)
+    assert len(out) == 1
+    assert out[0]["brokerId"] == "b1"
 

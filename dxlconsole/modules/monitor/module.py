@@ -139,11 +139,12 @@ class MonitorModule(Module):
         :param client_id: The client identifier
         :return: the DxlClient specific to this "session"
         """
-        if not self._client_exists_for_connection(client_id):
-            self._create_client_for_connection(client_id)
-
         with self._client_dict_lock:
-            client = self._client_dict[client_id][0]
+            entry = self._client_dict.get(client_id)
+            client = entry[0] if entry is not None else None
+
+        if client is None:
+            client = self._create_client_for_connection(client_id)
 
         if not client.connected:
             client.connect()
@@ -156,13 +157,26 @@ class MonitorModule(Module):
         Creates a DxlClient and stores it for the give client_id
 
         :param client_id: the client_id for the DxlClient
+        :return: the stored DxlClient for this client_id
         """
         client = DxlClient(self.client_config)
         client.connect()
         logger.info(
             "Initializing new dxl client for client_id: %s", client_id)
+        duplicate = None
         with self._client_dict_lock:
-            self._client_dict[client_id] = (client, datetime.datetime.now())
+            if client_id in self._client_dict:
+                duplicate = client
+                client = self._client_dict[client_id][0]
+            else:
+                self._client_dict[client_id] = (client, datetime.datetime.now())
+        if duplicate is not None:
+            try:
+                duplicate.destroy()
+            except Exception:
+                logger.exception(
+                    "Error destroying duplicate DXL client: %s", client_id)
+        return client
 
     def _client_exists_for_connection(self, client_id):
         """
@@ -247,21 +261,24 @@ class MonitorModule(Module):
         """
         logger.debug("DXL client cleanup thread initialized.")
         while True:
+            evicted = []
             with self._client_dict_lock:
+                cutoff = datetime.datetime.now() - datetime.timedelta(
+                    minutes=self.CLIENT_RETENTION_MINUTES)
                 for key in list(self._client_dict):
-                    if self._client_dict[key][1] < \
-                            (datetime.datetime.now() - datetime.timedelta(
-                                    minutes=self.CLIENT_RETENTION_MINUTES)):
+                    if self._client_dict[key][1] < cutoff:
                         logger.debug(
                             "Evicting DXL client for client_id: %s", key)
-                        client_entry = self._client_dict.pop(key)
+                        evicted.append((key, self._client_dict.pop(key)[0]))
                         with self._pending_messages_lock:
                             self._pending_messages.pop(key, None)
-                        try:
-                            client_entry[0].destroy()
-                        except Exception:
-                            logger.exception(
-                                "Error destroying evicted DXL client: %s", key)
+
+            for key, client in evicted:
+                try:
+                    client.destroy()
+                except Exception:
+                    logger.exception(
+                        "Error destroying evicted DXL client: %s", key)
 
             time.sleep(5)
 
@@ -275,6 +292,10 @@ class MonitorModule(Module):
         req.payload = "{}"
         # Send the request
         dxl_response = self.app.dxl_service_client.sync_request(req, 5)
+        if dxl_response.message_type == Message.MESSAGE_TYPE_ERROR:
+            logger.error("Error response returned from the service registry: %s",
+                         dxl_response.error_message)
+            return
         dxl_response_dict = MessageUtils.json_payload_to_dict(dxl_response)
         logger.info("Service registry response: %s", dxl_response_dict)
 

@@ -60,7 +60,7 @@ class ServiceUpdateHandler(BaseRequestHandler):
 
             response['totalRows'] += 1
 
-            for request_topic in service["requestChannels"]:
+            for request_topic in service.get("requestChannels") or []:
                 entry = {"itemId": service["serviceGuid"] + request_topic,
                          "itemName": request_topic,
                          "parentId": service["serviceGuid"]}

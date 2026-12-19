@@ -52,8 +52,8 @@ class SubscriptionsHandler(BaseRequestHandler):
                     subscription_entry = {'topic': subscription}
                     response["data"].append(subscription_entry)
 
-            response["endRow"] = len(client.subscriptions) - 1
-            response["totalRows"] = len(client.subscriptions) - 1
+            response["totalRows"] = len(response["data"])
+            response["endRow"] = max(0, response["totalRows"] - 1)
 
         logger.debug(
             "Subscription handler response: %s", json.dumps(response_wrapper))
